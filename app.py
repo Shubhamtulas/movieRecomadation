@@ -2,10 +2,82 @@ import streamlit as st
 import pandas as pd
 import requests
 import pickle
+import os
+import ast
 
-# Load the processed data and similarity matrix
-with open('movie_data.pkl', 'rb') as file:
-    movies, cosine_sim = pickle.load(file)
+# Function to create movie data if it doesn't exist
+def create_movie_data():
+    """Create movie_data.pkl if it doesn't exist"""
+    if not os.path.exists('movie_data.pkl'):
+        with st.spinner("Creating movie data... This may take a few minutes on first run."):
+            try:
+                # Check if CSV files exist
+                if not (os.path.exists('tmdb_5000_credits.csv') and os.path.exists('tmdb_5000_movies (1).csv')):
+                    st.error("CSV files not found. Please ensure tmdb_5000_credits.csv and tmdb_5000_movies (1).csv are in the repository.")
+                    return False
+                
+                # Load and process CSV files
+                credits = pd.read_csv('tmdb_5000_credits.csv')
+                movies = pd.read_csv('tmdb_5000_movies (1).csv')
+                
+                # Merge data
+                movies = movies.merge(credits, left_on='title', right_on='title')
+                movies = movies[['movie_id', 'title', 'overview', 'genres', 'keywords', 'cast', 'crew']]
+                
+                # Process features
+                def convert(obj):
+                    try:
+                        L = []
+                        for i in ast.literal_eval(obj):
+                            L.append(i['name'])
+                        return L
+                    except:
+                        return []
+                
+                movies['genres'] = movies['genres'].apply(convert)
+                movies['keywords'] = movies['keywords'].apply(convert)
+                movies['cast'] = movies['cast'].apply(lambda x: [i['name'] for i in ast.literal_eval(x)[:3]] if isinstance(x, str) else [])
+                movies['crew'] = movies['crew'].apply(lambda x: [i['name'] for i in ast.literal_eval(x) if i['job'] == 'Director'] if isinstance(x, str) else [])
+                
+                # Create tags
+                movies['tags'] = movies['genres'] + movies['keywords'] + movies['cast'] + movies['crew']
+                movies['tags'] = movies['tags'].apply(lambda x: ' '.join(x) if isinstance(x, list) else '')
+                movies['tags'] = movies['tags'].apply(lambda x: x.lower())
+                
+                # Vectorize and calculate similarity
+                from sklearn.feature_extraction.text import TfidfVectorizer
+                from sklearn.metrics.pairwise import cosine_similarity
+                
+                tfidf = TfidfVectorizer(stop_words='english')
+                tfidf_matrix = tfidf.fit_transform(movies['tags'])
+                cosine_sim = cosine_similarity(tfidf_matrix, tfidf_matrix)
+                
+                # Save processed data
+                with open('movie_data.pkl', 'wb') as file:
+                    pickle.dump((movies, cosine_sim), file)
+                
+                st.success("Movie data created successfully!")
+                return True
+                
+            except Exception as e:
+                st.error(f"Error creating movie data: {str(e)}")
+                return False
+    return True
+
+# Try to load existing data, create if not exists
+try:
+    if not os.path.exists('movie_data.pkl'):
+        if not create_movie_data():
+            st.error("Failed to create movie data. Please check the CSV files.")
+            st.stop()
+    
+    # Load the processed data and similarity matrix
+    with open('movie_data.pkl', 'rb') as file:
+        movies, cosine_sim = pickle.load(file)
+        
+except Exception as e:
+    st.error(f"Error loading movie data: {str(e)}")
+    st.stop()
 
 # Function to get movie recommendations
 def get_recommendations(title, cosine_sim=cosine_sim):
